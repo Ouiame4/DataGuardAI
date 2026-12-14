@@ -1,24 +1,25 @@
 # DataGuard AI
 
-DataGuard AI is a Streamlit application that profiles CSV datasets, detects common data quality issues, and uses an AI model to explain the findings and recommend cleaning actions.
+DataGuard AI est une application développée avec Streamlit qui permet de profiler des jeux de données CSV, de détecter les problèmes courants de qualité des données et d'utiliser un modèle d'IA pour expliquer les résultats et recommander des actions de nettoyage.
 
-## Features
+## Fonctionnalités
 
-- Upload a CSV file from the Streamlit sidebar.
-- Inspect the dataset dimensions, column names and data types.
-- Profile missing values, duplicate rows and sample values.
-- Detect formatting inconsistencies, leading/trailing whitespace, casing variants, special characters, negative values and infinite numeric values.
-- Ask an AI model to identify the data quality risks that are most relevant to the uploaded dataset, without assuming a specific industry.
-- Generate a structured JSON report containing a dataset description, a column-by-column analysis, severity labels and exactly five priority cleaning actions.
-- Explore missing-value, issue-severity and numeric-distribution charts.
-- Export the report as JSON or as an interactive HTML dashboard.
+- Importer un fichier CSV depuis la barre latérale de Streamlit.
+- Examiner les dimensions du jeu de données, les noms des colonnes et leurs types de données.
+- Analyser les valeurs manquantes, les lignes dupliquées et les valeurs d'exemple.
+- Détecter les incohérences de format, les espaces en début et en fin de texte, les variations de casse, les caractères spéciaux, les valeurs négatives et les valeurs numériques infinies.
+- Demander à un modèle d'IA d'identifier les risques liés à la qualité des données les plus pertinents pour le jeu de données importé, sans supposer un secteur d'activité particulier.
+- Générer un rapport JSON structuré contenant une description du jeu de données, une analyse détaillée de chaque colonne, des niveaux de gravité et exactement cinq actions prioritaires de nettoyage.
+- Explorer des graphiques présentant les valeurs manquantes, la gravité des problèmes détectés et la distribution des variables numériques.
+- Exporter le rapport au format JSON ou sous forme de tableau de bord HTML interactif.
 
+## Fournisseurs d'IA
 
-## AI providers
+DataGuard AI essaie d'abord d'utiliser Gemini. Si Gemini n'est pas disponible, l'application utilise OpenRouter comme solution de secours.
 
-DataGuard AI tries Gemini first. If Gemini is unavailable, it tries OpenRouter. API keys are read from the local `.env` file and are not displayed in the application.
+Les clés API sont récupérées depuis le fichier `.env` local et ne sont jamais affichées dans l'application.
 
-Example configuration:
+Exemple de configuration :
 
 ```env
 GEMINI_API_KEY=your_gemini_key
@@ -27,22 +28,31 @@ OPENROUTER_API_KEY=your_openrouter_key
 OPENROUTER_MODEL=openrouter/free
 ```
 
-Free model availability, quotas and model identifiers may change. Check the provider's current documentation if a model is unavailable.
+La disponibilité des modèles gratuits, les quotas et les identifiants des modèles peuvent évoluer. Si un modèle n'est plus disponible, consulte la documentation officielle du fournisseur concerné.
 
-## Data handling
+## Gestion des données
 
-The uploaded dataset is processed locally with Pandas. The full dataset is not sent to the AI provider. After the user gives consent, the application sends an aggregated profile containing column names and types, profiling statistics, detected issue summaries and up to three sample values per column. Avoid using confidential or personal data with hosted AI services unless the provider's data terms are appropriate for that use.
+Le jeu de données importé est traité localement à l'aide de Pandas. Le fichier complet n'est jamais envoyé au fournisseur d'IA.
 
-## Requirements
+Après avoir obtenu le consentement de l'utilisateur, l'application transmet uniquement un profil agrégé contenant :
 
-- Windows 10/11 (64-bit)
-- Python 3.12 (64-bit)
-- Internet access for hosted AI requests
-- A Gemini API key, an OpenRouter API key, or both
+- Les noms des colonnes et leurs types de données.
+- Les statistiques issues du profilage.
+- Les résumés des problèmes détectés.
+- Jusqu'à trois valeurs d'exemple par colonne.
 
-## Installation on Windows
+Évite d'utiliser des données confidentielles ou personnelles avec des services d'IA hébergés, sauf si les conditions de traitement des données du fournisseur sont adaptées à cet usage.
 
-Open PowerShell in the project folder and run:
+## Prérequis
+
+- Windows 10/11 (64 bits).
+- Python 3.12 (64 bits).
+- Une connexion Internet pour les requêtes vers les services d'IA hébergés.
+- Une clé API Gemini, une clé API OpenRouter ou les deux.
+
+## Installation sous Windows
+
+Ouvre PowerShell dans le dossier du projet et exécute les commandes suivantes :
 
 ```powershell
 py -3.12 -m venv .venv
@@ -53,35 +63,10 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-Add your provider keys to `.env`, save the file, then start the app:
+Ajoute tes clés API dans le fichier `.env`, puis enregistre-le.
+
+Pour lancer l'application, exécute :
 
 ```powershell
 python -m streamlit run app.py
-```
-
-Open the local URL shown in the terminal, usually `http://localhost:8501`.
-
-## Tests
-
-Install the development dependencies and run:
-
-```powershell
-pip install -r requirements-dev.txt
-pytest -q
-```
-
-## Project structure
-
-```text
-DataGuardAI/
-├── app.py
-├── dataguard/
-│   ├── ai.py
-│   ├── charts.py
-│   ├── html_report.py
-│   └── profile.py
-├── tests/
-├── .env.example
-├── requirements.txt
-└── README.md
 ```
