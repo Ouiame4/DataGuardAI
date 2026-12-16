@@ -1,5 +1,5 @@
 [server]
-maxUploadSize = 50
+maxUploadSize = 200
 
 [theme]
 base = "light"
@@ -7,3 +7,6 @@ primaryColor = "#3157D5"
 backgroundColor = "#FFFFFF"
 secondaryBackgroundColor = "#F4F6FA"
 textColor = "#182230"
+
+[browser]
+gatherUsageStats = false

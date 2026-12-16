@@ -1,258 +1,410 @@
+"""Interface Streamlit de DataGuard AI."""
 from __future__ import annotations
 
-import json
-import os
-from pathlib import Path
+import hashlib
 
 import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
-from dotenv import load_dotenv
 
-from dataguard.ai import AIProviderError, generate_with_fallback, parse_json_response, validate_report
-from dataguard.charts import missing_values_figure, numeric_distributions_figure, severity_figure
+from dataguard.ai import AIProviderError, chat_answer, generate_report, generate_with_fallback
+from dataguard.charts import (
+    correlation_heatmap_figure,
+    issues_per_column_figure,
+    missing_values_figure,
+    numeric_distributions_figure,
+    outliers_boxplot_figure,
+    severity_figure,
+)
+from dataguard.config import describe_providers, get_provider_configs
 from dataguard.html_report import build_html_report, build_json_report
-from dataguard.profile import build_dataset_profile, build_context_prompt, build_report_prompt
-
-
-BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env", override=False)
+from dataguard.loader import SUPPORTED_EXTENSIONS, load_any_file
+from dataguard.profile import build_dataset_profile
+from dataguard.prompts import build_context_prompt
 
 st.set_page_config(page_title="DataGuard AI", page_icon="🛡️", layout="wide")
+
 st.markdown(
     """
     <style>
-    .block-container {max-width: 1450px; padding-top: 1.6rem; padding-bottom: 2.5rem;}
-    [data-testid="stMetric"] {background:#f7f8fc; padding:12px 14px; border:1px solid #e7ebf2; border-radius:10px;}
-    .subtle {color:#667085; font-size:.88rem;}
+    .block-container {padding-top: 1.7rem; padding-bottom: 3rem; max-width: 1500px;}
+    .dg-subtitle {color: #718096; margin-top: -10px; margin-bottom: 22px;}
+    .dg-note {font-size: .9rem; color: #718096;}
+    div[data-testid="stMetric"] {background: rgba(125, 140, 165, .08); padding: 14px; border-radius: 12px;}
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-st.title("🛡️ DataGuard AI")
-st.caption("Analyse de la qualité des données · Profiling, détection des anomalies et recommandations de nettoyage")
+_DEFAULTS = {
+    "upload_key": None,
+    "frames": None,
+    "source_name": None,
+    "source_format": None,
+    "load_notes": [],
+    "selected_sheet": None,
+    "profile_key": None,
+    "profile": None,
+    "context_answer": None,
+    "ai_report": None,
+    "provider_info": None,
+    "ai_error": None,
+    "consent": False,
+    "chat_history": [],
+    "load_error": None,
+}
+for _key, _value in _DEFAULTS.items():
+    if _key not in st.session_state:
+        st.session_state[_key] = _value
 
+
+def _reset_ai_state() -> None:
+    st.session_state.context_answer = None
+    st.session_state.ai_report = None
+    st.session_state.provider_info = None
+    st.session_state.ai_error = None
+    st.session_state.chat_history = []
+
+
+def _display_dataframe(frame: pd.DataFrame, height: int | None = None, **kwargs):
+    """Compatibilité Streamlit récent (width) et versions plus anciennes."""
+    try:
+        return st.dataframe(frame, width="stretch", height=height, **kwargs)
+    except TypeError:
+        return st.dataframe(frame, use_container_width=True, height=height, **kwargs)
+
+
+def _download_button(label: str, **kwargs):
+    """Compatibilité avec les versions Streamlit utilisant width ou use_container_width."""
+    try:
+        return st.download_button(label, width="stretch", **kwargs)
+    except TypeError:
+        return st.download_button(label, use_container_width=True, **kwargs)
+
+
+def _render_figure(figure) -> None:
+    if figure is not None:
+        st.pyplot(figure, clear_figure=False)
+        plt.close(figure)
+
+
+def _provider_summary(response) -> str:
+    detail = f"{response.provider} · `{response.model}`"
+    if response.fallback_used:
+        detail += " · fournisseur de secours utilisé"
+        if response.fallback_reason:
+            detail += f" · motif : {response.fallback_reason}"
+    return detail
+
+
+def _run_analysis(profile: dict) -> None:
+    st.session_state.ai_error = None
+    context_response = None
+    report_response = None
+
+    with st.spinner("Analyse des principaux risques…"):
+        try:
+            context_response = generate_with_fallback(build_context_prompt(profile), json_mode=False)
+            st.session_state.context_answer = context_response.text
+        except AIProviderError as exc:
+            st.session_state.ai_error = f"Synthèse contextuelle : {exc}"
+
+    with st.spinner("Génération du rapport détaillé…"):
+        try:
+            report, report_response = generate_report(profile)
+            st.session_state.ai_report = report
+        except AIProviderError as exc:
+            existing = st.session_state.ai_error
+            st.session_state.ai_error = f"{existing}\nRapport détaillé : {exc}" if existing else f"Rapport détaillé : {exc}"
+
+    parts = []
+    if context_response:
+        parts.append("Synthèse : " + _provider_summary(context_response))
+    if report_response:
+        parts.append("Rapport : " + _provider_summary(report_response))
+    st.session_state.provider_info = " | ".join(parts) if parts else None
+
+
+def _handle_chat(profile: dict, question: str) -> None:
+    if not st.session_state.consent:
+        st.warning("Active d'abord le consentement dans la barre latérale. Aucune donnée n'a été envoyée.")
+        return
+
+    st.session_state.chat_history.append({"role": "user", "content": question})
+    with st.chat_message("user"):
+        st.markdown(question)
+    with st.chat_message("assistant"):
+        with st.spinner("Analyse de la question…"):
+            try:
+                response = chat_answer(profile, st.session_state.chat_history[:-1], question)
+                st.markdown(response.text)
+                st.session_state.chat_history.append({"role": "assistant", "content": response.text})
+                st.caption(_provider_summary(response))
+            except AIProviderError as exc:
+                st.error(str(exc))
+
+
+def _render_ai_report(report: dict) -> None:
+    st.markdown(f"**Description :** {report.get('dataset_description', 'Non fournie')}")
+    table = []
+    for column in report.get("columns", []):
+        table.append({
+            "Colonne": column.get("name", ""),
+            "Type": column.get("dtype", ""),
+            "Sévérité": column.get("severity", "passed"),
+            "Problèmes": " ; ".join(column.get("issues", [])) or "Aucun signalé",
+            "Recommandation": column.get("recommendation", ""),
+        })
+    if table:
+        _display_dataframe(pd.DataFrame(table), height=420)
+
+    st.markdown("#### Actions prioritaires")
+    for action in report.get("priority_actions", []):
+        st.markdown(f"**{action.get('rank', '•')}.** {action.get('action', '')}")
+    st.caption(f"Problèmes signalés par l'IA : {report.get('total_issues', 'non précisé')}")
+
+
+# Barre latérale : import, feuilles, confidentialité et fournisseurs.
 with st.sidebar:
-    st.header("Importer un dataset")
-    uploaded_file = st.file_uploader(
-        "Choisir un fichier CSV",
-        type=["csv"],
-        help="Fichiers CSV uniquement · Taille maximale : 50 MB.",
+    st.title("🛡️ DataGuard AI")
+    st.caption("Analyse de la qualité des données assistée par IA")
+    st.divider()
+    uploaded = st.file_uploader(
+        "Importer un fichier de données",
+        type=None,
+        accept_multiple_files=False,
+        help="Importe un CSV, Excel, JSON, Parquet, Feather, Pickle ou fichier texte délimité.",
+        key="data_file",
     )
 
-if uploaded_file is None:
-    st.info("Importe ton fichier CSV pour commencer l’analyse de sa qualité.")
-    st.markdown(
-        "**Workflow**\n\n"
-        "1. Profiling avec Pandas : dimensions, types, valeurs manquantes, doublons et échantillons.\n"
-        "2. Analyse IA du contexte et des risques de qualité pertinents pour le dataset importé.\n"
-        "3. Génération d’un rapport JSON détaillé, colonne par colonne, avec cinq actions prioritaires.\n"
-        "4. Dashboard interactif et export HTML/JSON."
-    )
-    st.stop()
+    if uploaded is not None:
+        upload_key = getattr(uploaded, "file_id", None) or hashlib.sha256(
+            f"{uploaded.name}:{uploaded.size}".encode("utf-8")
+        ).hexdigest()
+        if upload_key != st.session_state.upload_key:
+            try:
+                loaded = load_any_file(uploaded.name, uploaded.getvalue())
+                st.session_state.frames = loaded.frames
+                st.session_state.source_name = loaded.source_name
+                st.session_state.source_format = loaded.format
+                st.session_state.load_notes = loaded.notes
+                st.session_state.upload_key = upload_key
+                st.session_state.selected_sheet = next(iter(loaded.frames))
+                st.session_state.profile_key = None
+                st.session_state.profile = None
+                st.session_state.load_error = None
+                st.session_state.pop("sheet_selector", None)
+                _reset_ai_state()
+            except Exception as exc:  # noqa: BLE001
+                st.session_state.frames = None
+                st.session_state.source_name = None
+                st.session_state.profile = None
+                st.session_state.upload_key = upload_key
+                st.session_state.load_error = str(exc)
+                _reset_ai_state()
 
-raw_bytes = uploaded_file.getvalue()
-if len(raw_bytes) > 50 * 1024 * 1024:
-    st.error("Le fichier dépasse la limite de 50 MB.")
-    st.stop()
+    if st.session_state.load_error:
+        st.error(st.session_state.load_error)
 
-try:
-    df = pd.read_csv(uploaded_file, low_memory=False)
-except UnicodeDecodeError:
-    try:
-        uploaded_file.seek(0)
-        df = pd.read_csv(uploaded_file, encoding="latin-1", low_memory=False)
-    except Exception as exc:
-        st.error(f"Impossible de lire le fichier CSV : {exc}")
-        st.stop()
-except Exception as exc:
-    st.error(f"Impossible de lire le fichier CSV : {exc}")
-    st.stop()
+    frames = st.session_state.frames
+    if frames:
+        if len(frames) > 1:
+            selected_sheet = st.selectbox("Feuille à analyser", list(frames), key="sheet_selector")
+        else:
+            selected_sheet = next(iter(frames))
+            st.caption(f"Feuille : {selected_sheet}")
+        st.session_state.selected_sheet = selected_sheet
+        df = frames[selected_sheet]
+        profile_key = f"{st.session_state.upload_key}:{selected_sheet}"
+        if st.session_state.profile_key != profile_key or st.session_state.profile is None:
+            st.session_state.profile = build_dataset_profile(df, st.session_state.source_name or "")
+            st.session_state.profile_key = profile_key
+            _reset_ai_state()
 
-if df.empty or df.shape[1] == 0:
-    st.error("Le dataset est vide ou ne contient aucune colonne exploitable.")
-    st.stop()
-
-profile = build_dataset_profile(df)
-file_key = f"{uploaded_file.name}:{len(raw_bytes)}:{hash(raw_bytes)}"
-if st.session_state.get("file_key") != file_key:
-    st.session_state["file_key"] = file_key
-    st.session_state.pop("ai_report", None)
-    st.session_state.pop("context_answer", None)
-    st.session_state.pop("provider_info", None)
-    st.session_state.pop("ai_error", None)
-
-st.subheader("Vue d’ensemble du dataset")
-metric_cols = st.columns(4)
-metric_cols[0].metric("Lignes", f"{profile['row_count']:,}")
-metric_cols[1].metric("Colonnes", f"{profile['column_count']:,}")
-metric_cols[2].metric("Valeurs manquantes", f"{sum(profile['nulls'].values()):,}")
-metric_cols[3].metric("Lignes dupliquées", f"{profile['duplicates']:,}")
-
-left, right = st.columns([1.2, 1])
-with left:
-    st.subheader("Valeurs manquantes par colonne")
-    fig = missing_values_figure(profile)
-    st.pyplot(fig, use_container_width=True)
-    plt.close(fig)
-with right:
-    st.subheader("Aperçu du dataset")
-    st.dataframe(df.head(12), use_container_width=True, hide_index=True)
-
-with st.expander("Détails du profiling"):
-    profile_rows = []
-    for column in df.columns:
-        series = df[column]
-        profile_rows.append({
-            "Colonne": str(column),
-            "Type de données": str(series.dtype),
-            "Valeurs manquantes": int(series.isna().sum()),
-            "% manquantes": round(float(series.isna().mean() * 100), 1),
-            "Valeurs distinctes": int(series.nunique(dropna=True)),
-        })
-    st.dataframe(pd.DataFrame(profile_rows), use_container_width=True, hide_index=True)
-    if profile["format_issues"]:
-        st.write("**Incohérences de format détectées**")
-        st.json(profile["format_issues"])
-    if profile["negative_issues"]:
-        st.write("**Valeurs négatives détectées**")
-        st.json(profile["negative_issues"])
-
-st.divider()
-st.header("Analyse Data Quality avec l’IA")
-st.markdown(
-    "L'agent analyse d'abord le contexte du dataset à partir de son profil, puis génère un rapport JSON détaillé "
-    "avec les problèmes détectés, leur niveau de sévérité et cinq actions de nettoyage prioritaires."
-)
-st.info(
-    "Pour respecter la confidentialité, le fichier complet n'est pas envoyé au modèle. "
-    "Seuls les statistiques, les noms/types de colonnes, les problèmes pré-détectés et jusqu'à 3 valeurs d'exemple par colonne sont transmis."
-)
-consent = st.checkbox(
-    "J'autorise l'envoi de ces statistiques et exemples limités au fournisseur IA configuré dans .env.",
-    value=False,
-)
-
-if st.button("Analyser le dataset avec l'IA", type="primary", disabled=not consent):
-    try:
-        with st.spinner("Étape 1/2 : analyse du contexte Data Quality..."):
-            context_prompt = build_context_prompt(profile)
-            context_response = generate_with_fallback(context_prompt)
-
-        with st.spinner("Étape 2/2 : génération du rapport Data Quality..."):
-            report_prompt = build_report_prompt(profile)
-            report_response = generate_with_fallback(report_prompt, json_mode=True)
-            report = parse_json_response(report_response.text)
-            report = validate_report(report, [str(col) for col in df.columns])
-
-        st.session_state["context_answer"] = context_response.text
-        st.session_state["ai_report"] = report
-        st.session_state["provider_info"] = {
-            "context_provider": context_response.provider,
-            "context_model": context_response.model,
-            "report_provider": report_response.provider,
-            "report_model": report_response.model,
-            "fallback_used": context_response.fallback_used or report_response.fallback_used,
-            "fallback_reason": report_response.fallback_reason or context_response.fallback_reason,
-        }
-        st.session_state.pop("ai_error", None)
-    except AIProviderError as exc:
-        st.session_state["ai_error"] = str(exc)
-        st.session_state.pop("ai_report", None)
-    except Exception as exc:
-        st.session_state["ai_error"] = f"Erreur inattendue : {exc}"
-        st.session_state.pop("ai_report", None)
-
-if st.session_state.get("ai_error"):
-    st.error(st.session_state["ai_error"])
-
-report = st.session_state.get("ai_report")
-if report:
-    provider_info = st.session_state.get("provider_info", {})
-    st.success(
-        f"Rapport généré · Contexte : {provider_info.get('context_provider', 'N/A')} "
-        f"· Rapport : {provider_info.get('report_provider', 'N/A')}"
-    )
-    if provider_info.get("fallback_used"):
-        st.warning("Gemini était indisponible. OpenRouter a été utilisé en secours.")
-        if provider_info.get("fallback_reason"):
-            st.caption(f"Motif du fallback : {provider_info['fallback_reason']}")
-
-    with st.expander("Étape 1 · Analyse du contexte et des risques de Data Quality"):
-        st.markdown(st.session_state.get("context_answer", "Aucun résultat."))
-
-    st.subheader("Description du dataset")
-    st.write(report.get("dataset_description", "Description non fournie."))
-
-    st.subheader(f"Analyse détaillée par colonne ({len(report.get('columns', []))} colonnes)")
-    column_data = []
-    for item in report.get("columns", []):
-        column_data.append({
-            "Colonne": item.get("name", ""),
-            "Type": item.get("dtype", ""),
-            "Valeurs manquantes": f"{item.get('null_count', 0)} ({item.get('null_pct', 0)}%)",
-            "Sévérité": str(item.get("severity", "passed")).upper(),
-            "Problèmes détectés": "; ".join(item.get("issues", [])) or "Aucun problème détecté",
-        })
-    st.dataframe(pd.DataFrame(column_data), use_container_width=True, hide_index=True)
-
-    for item in report.get("columns", []):
-        name = str(item.get("name", "Unnamed column"))
-        with st.expander(f"{name} · {str(item.get('severity', 'passed')).upper()}"):
-            st.write(item.get("description", ""))
-            if item.get("issues"):
-                st.markdown("**Problèmes détectés**")
-                for issue in item["issues"]:
-                    st.write(f"- {issue}")
-            if item.get("steps"):
-                st.markdown("**Étapes de correction suggérées**")
-                for step in item["steps"]:
-                    st.write(step.get("text", ""))
-                    if step.get("command"):
-                        st.code(step["command"], language="python")
-            if not item.get("issues") and not item.get("steps"):
-                st.success("Aucun problème signalé pour cette colonne.")
-
-    st.subheader("Répartition des niveaux de sévérité")
-    fig_severity = severity_figure(report)
-    st.pyplot(fig_severity, use_container_width=True)
-    plt.close(fig_severity)
-
-    fig_distributions = numeric_distributions_figure(df)
-    if fig_distributions is not None:
-        st.subheader("Distribution des colonnes numériques")
-        st.pyplot(fig_distributions, use_container_width=True)
-        plt.close(fig_distributions)
-
-    st.subheader("Les 5 actions de nettoyage prioritaires")
-    for action in sorted(report.get("priority_actions", []), key=lambda item: item.get("rank", 999)):
-        with st.container(border=True):
-            st.markdown(f"**{action.get('rank', '')}. {action.get('action', '')}**")
-            affected = ", ".join(map(str, action.get("columns_affected", [])))
-            if affected:
-                st.caption(f"Colonnes concernées : {affected}")
-            if action.get("command"):
-                st.code(action["command"], language="python")
+        st.success(f"{df.shape[0]:,} lignes · {df.shape[1]:,} colonnes")
+        st.caption(f"Format détecté : {st.session_state.source_format}")
+        for note in st.session_state.load_notes:
+            st.caption(f"ℹ️ {note}")
 
     st.divider()
+    st.subheader("Confidentialité")
+    st.checkbox(
+        "J'autorise l'envoi du profil agrégé à un fournisseur d'IA pour l'analyse et le chat.",
+        key="consent",
+        help="Aucune ligne brute du fichier n'est transmise. Le consentement est désactivé par défaut.",
+    )
+    st.caption("Sans consentement, le profilage local reste disponible et aucune requête IA n'est lancée.")
+
+    st.divider()
+    st.subheader("Modèle IA")
+    for description in describe_providers():
+        st.caption(description)
+    configured_count = sum(provider.configured for provider in get_provider_configs())
+    if configured_count:
+        st.success("Modèle IA configuré")
+    else:
+        st.warning("Clé OpenRouter absente. Configure OPENROUTER_API_KEY dans .env pour activer l'IA.")
+
+    if st.button("Effacer l'historique du chat", use_container_width=True):
+        st.session_state.chat_history = []
+
+st.title("DataGuard AI")
+st.markdown("<p class='dg-subtitle'>Profilez vos données, détectez les anomalies et obtenez des recommandations de nettoyage.</p>", unsafe_allow_html=True)
+
+if not st.session_state.frames:
+    st.info("Importe un fichier depuis la barre latérale pour commencer.")
+    st.markdown("### Formats pris en charge")
+    st.write(", ".join(f"`{extension}`" for extension in sorted(SUPPORTED_EXTENSIONS)))
+    st.markdown(
+        """
+        **Étapes :**
+        1. Importe un fichier de données.
+        2. Consulte le profil calculé localement : valeurs manquantes, doublons, types et valeurs extrêmes.
+        3. Active le consentement pour lancer l'analyse IA ou poser des questions dans le chat.
+        4. Exporte le rapport en JSON ou en HTML.
+
+        **Note de sécurité :** les fichiers Pickle (`.pkl`, `.pickle`) ne doivent provenir que de sources de confiance.
+        """
+    )
+    st.stop()
+
+current_df = st.session_state.frames[st.session_state.selected_sheet]
+profile = st.session_state.profile
+
+# Indicateurs globaux calculés localement.
+metric_columns = st.columns(5)
+metric_columns[0].metric("Lignes", f"{profile['row_count']:,}")
+metric_columns[1].metric("Colonnes", f"{profile['column_count']:,}")
+metric_columns[2].metric("Cellules manquantes", f"{profile['total_nulls']:,}", f"{profile['total_null_pct']:.1f} %")
+metric_columns[3].metric("Doublons exacts", f"{profile['duplicates']:,}")
+metric_columns[4].metric("Mémoire estimée", f"{profile['memory_usage_mb']:.2f} Mo")
+
+
+tab_overview, tab_quality, tab_charts, tab_ai, tab_export = st.tabs(
+    ["📋 Aperçu", "🔍 Qualité", "📊 Graphiques", "🤖 Analyse IA", "📦 Export"]
+)
+
+with tab_overview:
+    st.subheader("Aperçu du jeu de données")
+    st.caption(f"Fichier : {st.session_state.source_name} · Format : {st.session_state.source_format}")
+    _display_dataframe(current_df.head(250), height=440)
+    if len(current_df) > 250:
+        st.caption("Aperçu limité aux 250 premières lignes. Le profilage utilise l'ensemble du jeu de données.")
+    dtype_table = pd.DataFrame([
+        {"Colonne": column["name"], "Type détecté": column["dtype"], "Valeurs distinctes": column["distinct"]}
+        for column in profile["columns"]
+    ])
+    st.markdown("#### Types et cardinalité")
+    _display_dataframe(dtype_table, height=320)
+
+with tab_quality:
+    st.subheader("Résultats du profilage local")
+    severity = profile["issue_counts"]
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Critiques", severity["critical"])
+    c2.metric("Modérés", severity["moderate"])
+    c3.metric("Mineurs", severity["minor"])
+
+    if profile["dataset_issues"]:
+        st.markdown("#### Problèmes au niveau du jeu de données")
+        for issue in profile["dataset_issues"]:
+            st.warning(f"**{issue['type']}** · {issue['message']}")
+
+    st.markdown("#### Détail par colonne")
+    any_issue = False
+    for column in profile["columns"]:
+        if not column["issues"]:
+            continue
+        any_issue = True
+        with st.expander(f"{column['name']} · {len(column['issues'])} problème(s)"):
+            st.write(f"Type : `{column['dtype']}` · Manquants : {column['nulls']} ({column['null_pct']:.2f} %) · Distincts : {column['distinct']}")
+            if column.get("stats"):
+                st.json(column["stats"])
+            for issue in column["issues"]:
+                symbol = {"critical": "🔴", "moderate": "🟠", "minor": "🟡"}.get(issue["severity"], "⚪")
+                st.markdown(f"{symbol} **{issue['type']}** · *{issue['severity']}* · {issue['message']}")
+    if not any_issue and not profile["dataset_issues"]:
+        st.success("Aucun problème de qualité détecté par les contrôles locaux.")
+    st.caption("Les anomalies comme les valeurs négatives ou extrêmes doivent être interprétées selon le contexte métier.")
+
+with tab_charts:
+    st.subheader("Visualisations")
+    left, right = st.columns(2)
+    with left:
+        _render_figure(missing_values_figure(profile))
+        _render_figure(issues_per_column_figure(profile))
+    with right:
+        if st.session_state.ai_report:
+            _render_figure(severity_figure(st.session_state.ai_report))
+        correlation = correlation_heatmap_figure(current_df)
+        if correlation is not None:
+            _render_figure(correlation)
+        else:
+            st.info("La matrice de corrélation nécessite au moins deux colonnes numériques.")
+    distributions = numeric_distributions_figure(current_df)
+    if distributions is not None:
+        _render_figure(distributions)
+    else:
+        st.info("Aucune colonne numérique à représenter.")
+    outliers = outliers_boxplot_figure(current_df)
+    if outliers is not None:
+        _render_figure(outliers)
+
+with tab_ai:
+    st.subheader("Analyse IA du profil")
+    st.caption("Seul le profil agrégé est envoyé au fournisseur IA : dimensions, types, statistiques, problèmes et quelques exemples courts.")
+    if not st.session_state.consent:
+        st.info("Active le consentement dans la barre latérale pour autoriser les requêtes IA.")
+    else:
+        if st.button("🚀 Lancer l'analyse automatique", type="primary"):
+            _run_analysis(profile)
+        if st.session_state.ai_error:
+            st.error(st.session_state.ai_error)
+        if st.session_state.context_answer:
+            st.markdown("### Synthèse des risques")
+            st.markdown(st.session_state.context_answer)
+        if st.session_state.ai_report:
+            st.markdown("### Rapport détaillé")
+            _render_ai_report(st.session_state.ai_report)
+        if st.session_state.provider_info:
+            st.caption(st.session_state.provider_info)
+
+with tab_export:
     st.subheader("Exporter le rapport")
-    json_report = build_json_report(uploaded_file.name, profile, report)
-    html_report = build_html_report(uploaded_file.name, df, profile, report)
-    export_col1, export_col2 = st.columns(2)
-    with export_col1:
-        st.download_button(
-            "Télécharger le rapport JSON",
-            data=json_report,
-            file_name=f"{Path(uploaded_file.name).stem}_data_quality_report.json",
-            mime="application/json",
-            use_container_width=True,
-        )
-    with export_col2:
-        st.download_button(
-            "Télécharger le dashboard HTML",
-            data=html_report.encode("utf-8"),
-            file_name=f"{Path(uploaded_file.name).stem}_data_quality_dashboard.html",
-            mime="text/html",
-            use_container_width=True,
-        )
+    st.write("L'export JSON contient le profil local. Le rapport HTML intègre les graphiques et les résultats IA lorsqu'ils sont disponibles.")
+    json_report = build_json_report(
+        profile,
+        st.session_state.ai_report,
+        st.session_state.context_answer,
+        st.session_state.provider_info,
+    )
+    _download_button(
+        "⬇️ Télécharger le rapport JSON",
+        data=json_report,
+        file_name="dataguard_rapport.json",
+        mime="application/json",
+    )
+    html_report = build_html_report(
+        profile,
+        st.session_state.ai_report,
+        st.session_state.context_answer,
+        st.session_state.provider_info,
+        current_df,
+    )
+    _download_button(
+        "⬇️ Télécharger le rapport HTML",
+        data=html_report,
+        file_name="dataguard_rapport.html",
+        mime="text/html",
+    )
+
+# Chat placé hors des onglets pour garder une barre de saisie accessible en bas de page.
+st.divider()
+st.subheader("💬 Assistant chat")
+st.caption("Pose des questions sur la structure et les problèmes détectés. L'IA n'a pas accès aux lignes brutes du fichier.")
+for message in st.session_state.chat_history:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+question = st.chat_input("Pose une question sur tes données…")
+if question:
+    _handle_chat(profile, question)

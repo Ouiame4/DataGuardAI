@@ -1,6 +1,13 @@
-.venv/
-__pycache__/
-.pytest_cache/
 .env
-*.pyc
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.streamlit/secrets.toml
+*.egg-info/
+build/
+dist/
 .DS_Store
