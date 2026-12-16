@@ -1,60 +1,44 @@
-# DataGuard AI
+# DataGuard AI 🛡️
 
-DataGuard AI est une application développée avec Streamlit qui permet de profiler des jeux de données CSV, de détecter les problèmes courants de qualité des données et d'utiliser un modèle d'IA pour expliquer les résultats et recommander des actions de nettoyage.
+DataGuard AI est une application **Streamlit** qui profile des jeux de données tabulaires, détecte les problèmes courants de qualité et utilise un modèle d'IA pour expliquer les résultats, proposer des actions de nettoyage et répondre aux questions via un chat.
 
 ## Fonctionnalités
 
-- Importer un fichier CSV depuis la barre latérale de Streamlit.
-- Examiner les dimensions du jeu de données, les noms des colonnes et leurs types de données.
-- Analyser les valeurs manquantes, les lignes dupliquées et les valeurs d'exemple.
-- Détecter les incohérences de format, les espaces en début et en fin de texte, les variations de casse, les caractères spéciaux, les valeurs négatives et les valeurs numériques infinies.
-- Demander à un modèle d'IA d'identifier les risques liés à la qualité des données les plus pertinents pour le jeu de données importé, sans supposer un secteur d'activité particulier.
-- Générer un rapport JSON structuré contenant une description du jeu de données, une analyse détaillée de chaque colonne, des niveaux de gravité et exactement cinq actions prioritaires de nettoyage.
-- Explorer des graphiques présentant les valeurs manquantes, la gravité des problèmes détectés et la distribution des variables numériques.
-- Exporter le rapport au format JSON ou sous forme de tableau de bord HTML interactif.
+- **Import multi-format** : CSV, TSV, TXT délimité, Excel (`.xlsx`, `.xlsm`, `.xls`), JSON, Parquet, Feather et Pickle.
+- **Détection automatique** de l'encodage et du séparateur pour les fichiers texte.
+- **Gestion des classeurs Excel** avec sélection de feuille.
+- **Profilage local** : dimensions, types, valeurs manquantes, doublons exacts, espaces parasites, variations de casse, caractères spéciaux, valeurs négatives, infinis, valeurs aberrantes avec la méthode IQR, colonnes constantes et forte cardinalité.
+- **Assistant IA** : synthèse des principaux risques, rapport structuré par colonne et cinq actions prioritaires.
+- **Chat** : questions/réponses à partir du profil agrégé.
+- **Graphiques** : valeurs manquantes, problèmes par colonne, distributions, boîtes à moustaches, corrélations et sévérités estimées par l'IA.
+- **Exports** : rapport JSON et rapport HTML autonome avec graphiques intégrés.
 
-## Fournisseurs d'IA
+> **Limite de l'import :** le sélecteur Streamlit accepte tout fichier, mais l'application ne peut analyser que les formats tabulaires pris en charge ci-dessus. Pour une extension inconnue, elle tente de lire le contenu comme texte délimité ou JSON. Un PDF, une image, un document Word ou un fichier binaire arbitraire n'est pas automatiquement converti en table.
 
-DataGuard AI essaie d'abord d'utiliser Gemini. Si Gemini n'est pas disponible, l'application utilise OpenRouter comme solution de secours.
+## Modèle IA 
 
-Les clés API sont récupérées depuis le fichier `.env` local et ne sont jamais affichées dans l'application.
+DataGuard AI utilise **un seul modèle via OpenRouter**, avec l'identifiant `z-ai/glm-5.3:free`. C'est un modèle de raisonnement gratuit avec une fenêtre de contexte annoncée de 1 million de tokens et une prise en charge des sorties structurées JSON. Il n'y a pas de bascule vers Gemini, Groq, un routeur de modèles ou un fournisseur payant.
 
-Exemple de configuration :
+Ce modèle sert à produire la synthèse, le rapport de qualité structuré et les réponses du chat. Le profilage statistique et la détection des anomalies restent effectués localement avec Pandas : l'IA interprète les résultats et recommande les actions à mener.
 
-```env
-GEMINI_API_KEY=your_gemini_key
-GEMINI_MODEL=gemini-3.5-flash-lite
-OPENROUTER_API_KEY=your_openrouter_key
-OPENROUTER_MODEL=openrouter/free
-```
+L'accès gratuit est soumis à des limites de débit et de disponibilité. La disponibilité du modèle gratuit et ses limites dépendent du fournisseur qui le sert. En cas de limite atteinte ou d'indisponibilité, l'IA affichera une erreur et ne passera pas à un autre modèle.
 
-La disponibilité des modèles gratuits, les quotas et les identifiants des modèles peuvent évoluer. Si un modèle n'est plus disponible, consulte la documentation officielle du fournisseur concerné.
+## Confidentialité
 
-## Gestion des données
+Le profilage est effectué localement avec Pandas. **Aucune ligne brute du fichier n'est envoyée au fournisseur IA.** Après activation explicite du consentement dans la barre latérale, l'application transmet un profil agrégé contenant notamment les noms et types de colonnes, des statistiques, les anomalies détectées et jusqu'à trois valeurs d'exemple par colonne. Ces exemples peuvent contenir des données sensibles : vérifie le profil avant d'autoriser l'envoi.
 
-Le jeu de données importé est traité localement à l'aide de Pandas. Le fichier complet n'est jamais envoyé au fournisseur d'IA.
+Le consentement est désactivé par défaut. Désactive-le pour conserver un usage entièrement local.
 
-Après avoir obtenu le consentement de l'utilisateur, l'application transmet uniquement un profil agrégé contenant :
+## Sécurité des fichiers Pickle
 
-- Les noms des colonnes et leurs types de données.
-- Les statistiques issues du profilage.
-- Les résumés des problèmes détectés.
-- Jusqu'à trois valeurs d'exemple par colonne.
-
-Évite d'utiliser des données confidentielles ou personnelles avec des services d'IA hébergés, sauf si les conditions de traitement des données du fournisseur sont adaptées à cet usage.
-
-## Prérequis
-
-- Windows 10/11 (64 bits).
-- Python 3.12 (64 bits).
-- Une connexion Internet pour les requêtes vers les services d'IA hébergés.
-- Une clé API Gemini, une clé API OpenRouter ou les deux.
+Les fichiers `.pkl` et `.pickle` peuvent exécuter du code pendant leur chargement. N'importe jamais de fichier Pickle provenant d'une source non fiable. Préfère CSV, JSON ou Parquet lorsque c'est possible.
 
 ## Installation sous Windows
 
-Ouvre PowerShell dans le dossier du projet et exécute les commandes suivantes :
+Python 3.10 ou supérieur est recommandé.
 
 ```powershell
+cd DataGuardAI
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
@@ -63,10 +47,83 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-Ajoute tes clés API dans le fichier `.env`, puis enregistre-le.
+Renseigne ta clé OpenRouter dans `.env` :
 
-Pour lancer l'application, exécute :
+```dotenv
+OPENROUTER_API_KEY=ta_cle_openrouter
+OPENROUTER_MODEL=z-ai/glm-5.3:free
+```dotenv
+GEMINI_API_KEY=ta_cle_api
+GEMINI_MODEL=gemini-3.5-flash
+
+# Facultatif : fournisseur de secours
+OPENROUTER_API_KEY=ta_cle_openrouter
+OPENROUTER_MODEL=deepseek/deepseek-chat-v3-0324:free
+
+# Secours supplémentaire optionnel (Groq)
+# GROQ_API_KEY=ta_cle_groq
+# GROQ_MODEL=llama-3.3-70b-versatile
+
+# Endpoint local compatible OpenAI (exemple Ollama) : une clé "local" est utilisée si elle est omise
+# OPENAI_BASE_URL=http://localhost:11434/v1
+# OPENAI_MODEL=llama3.2
+```
+
+Puis démarre l'application :
 
 ```powershell
 python -m streamlit run app.py
 ```
+
+## Installation sous macOS / Linux
+
+```bash
+cd DataGuardAI
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+cp .env.example .env
+python -m streamlit run app.py
+```
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+Les tests sont locaux et ne nécessitent aucune clé API. Certains formats optionnels nécessitent leurs dépendances correspondantes, installées avec `requirements.txt`.
+
+## Arborescence
+
+```text
+DataGuardAI/
+├── app.py
+├── requirements.txt
+├── requirements-dev.txt
+├── .env.example
+├── .gitignore
+├── README.md
+├── .streamlit/
+│   └── config.toml
+├── dataguard/
+│   ├── __init__.py
+│   ├── config.py
+│   ├── loader.py
+│   ├── profile.py
+│   ├── prompts.py
+│   ├── ai.py
+│   ├── charts.py
+│   └── html_report.py
+└── tests/
+    ├── test_loader.py
+    ├── test_profile.py
+    ├── test_ai.py
+    └── test_reports.py
+```
+
+## Références des modèles
+
+- OpenRouter, modèles gratuits : https://openrouter.ai/collections/free-models
